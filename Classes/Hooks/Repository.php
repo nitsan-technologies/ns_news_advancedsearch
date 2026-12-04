@@ -2,13 +2,14 @@
 
 namespace NITSAN\NsNewsAdvancedsearch\Hooks;
 
-use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Database\ConnectionPool;
+use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Extbase\Persistence\QueryInterface;
+
 class Repository
 {
     public function modify(array $params)
-    {   
+    {
         $this->updateConstraints($params['query'], $params['constraints']);
     }
 
@@ -18,60 +19,71 @@ class Repository
      */
     protected function updateConstraints(QueryInterface $query, array &$constraints)
     {
-        $request = $GLOBALS['TYPO3_REQUEST'];
+        $request = $GLOBALS['TYPO3_REQUEST'] ?? null;
+        if ($request === null) {
+            return;
+        }
+
         $actionRequest = $request->getQueryParams()['tx_news_pi1']['search'] ?? null;
-        if (isset($actionRequest)) {
-            $actionRequest['category'] ??= '0';
-            $actionRequest['teaser'] ??= '';
-            $actionRequest['title'] ??= '';
-            $categoryLogic = $request->getQueryParams()['tx_news_pi1']['categoryFilter'] ?? 'and';
-            if ($actionRequest['category'] || $actionRequest['teaser'] || $actionRequest['title']) {
-                // Filter Categories
-                if ($actionRequest['category']) {
-                    $searchCategories = $actionRequest['category'];
-                    if($categoryLogic == 'or'){
-                        // Group Uids by their parentId 
-                        $groupByParent = [];
-                        foreach ($searchCategories as $catUid) {
-                            if($catUid == 0) continue;
-                            $parentId = $this->getParentCategoryId((int)$catUid);
-                            $groupByParent[$parentId][] = $query->contains('categories',$catUid);
+        if (!isset($actionRequest)) {
+            return;
+        }
+
+        $actionRequest['category'] ??= '0';
+        $actionRequest['teaser'] ??= '';
+        $actionRequest['title'] ??= '';
+        $categoryLogic = $request->getQueryParams()['tx_news_pi1']['categoryFilter'] ?? 'and';
+
+        if ($actionRequest['category'] || $actionRequest['teaser'] || $actionRequest['title']) {
+            if ($actionRequest['category'] && is_array($actionRequest['category'])) {
+                $searchCategories = $actionRequest['category'];
+                if ($categoryLogic === 'or') {
+                    $groupByParent = [];
+                    foreach ($searchCategories as $catUid) {
+                        $catUid = (int)$catUid;
+                        if ($catUid === 0) {
+                            continue;
                         }
-                        
-                        // For each parent group: OR among siblings; all groups are AND together
-                        foreach ($groupByParent as $groupConstrain) {
-                            $constraints[] = count($groupConstrain) > 1
-                                ? $query->logicalOr(...$groupConstrain)
-                                : $groupConstrain[0];
+                        $parentId = $this->getParentCategoryId($catUid);
+                        $groupByParent[$parentId][] = $query->contains('categories', $catUid);
+                    }
+
+                    foreach ($groupByParent as $groupConstrain) {
+                        $constraints[] = count($groupConstrain) > 1
+                            ? $query->logicalOr(...$groupConstrain)
+                            : $groupConstrain[0];
+                    }
+                } else {
+                    $constCategory = [];
+                    foreach ($searchCategories as $categories) {
+                        $categories = (int)$categories;
+                        if ($categories === 0) {
+                            $constCategory[] = $query->greaterThan('categories', 0);
+                        } else {
+                            $constCategory[] = $query->contains('categories', $categories);
                         }
-                    }else{
-                        $constCategory = [];
-                        $searchCategories = $actionRequest['category'];
-                        foreach ($searchCategories as $categories) {
-                            if ($categories == '0') {
-                                $constCategory[] = $query->greaterThan('categories', 0);
-                            } else {
-                                $constCategory[] = $query->contains('categories', $categories);
-                            }
-                        }
+                    }
+                    if ($constCategory !== []) {
                         $constraints[] = $query->logicalOr(...array_values($constCategory));
-                    }  
+                    }
                 }
-                // Filter Teaser Text
-                if ($actionRequest['teaser']) {
-                    $constraints[] = $query->like('teaser', '%' . $actionRequest['teaser'] . '%');
-                }
-                // Filter Title Text
-                if ($actionRequest['title']) {
-                    $constraints[] = $query->like('title', '%' . $actionRequest['title'] . '%');
-                }
+            }
+
+            if ($actionRequest['teaser']) {
+                $constraints[] = $query->like(
+                    'teaser',
+                    '%' . $this->escapeLikeWildcards((string)$actionRequest['teaser']) . '%'
+                );
+            }
+            if ($actionRequest['title']) {
+                $constraints[] = $query->like(
+                    'title',
+                    '%' . $this->escapeLikeWildcards((string)$actionRequest['title']) . '%'
+                );
             }
         }
     }
-    /*
-        @param int $uid
-        Return parent id of subcategories
-    */
+
     protected function getParentCategoryId(int $uid): int
     {
         $connection = GeneralUtility::makeInstance(ConnectionPool::class)
@@ -84,5 +96,13 @@ class Repository
         )->fetchAssociative();
 
         return (int)($row['parent'] ?? 0);
+    }
+
+    protected function escapeLikeWildcards(string $value): string
+    {
+        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
+            ->getQueryBuilderForTable('tx_news_domain_model_news');
+
+        return $queryBuilder->escapeLikeWildcards($value);
     }
 }

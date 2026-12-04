@@ -1,9 +1,10 @@
 <?php
+
 namespace NITSAN\NsNewsAdvancedsearch\EventListener;
 
-use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Core\Database\ConnectionPool;
 use GeorgRinger\News\Event\ModifyDemandRepositoryEvent;
+use TYPO3\CMS\Core\Database\ConnectionPool;
+use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 final class ModifyDemandRepositoryListener
 {
@@ -13,57 +14,71 @@ final class ModifyDemandRepositoryListener
         $constraints = $event->getConstraints();
 
         $request = $GLOBALS['TYPO3_REQUEST'] ?? null;
+        if ($request === null) {
+            return;
+        }
+
         $actionRequest = $request->getQueryParams()['tx_news_pi1']['search'] ?? null;
-        if ($actionRequest !== null) {
-            $actionRequest['category'] ??= '0';
-            $actionRequest['teaser'] ??= '';
-            $actionRequest['title'] ??= '';
-            $categoryLogic = $request->getQueryParams()['tx_news_pi1']['categoryFilter'] ?? 'and';
-            if ($actionRequest['category'] || $actionRequest['teaser'] || $actionRequest['title']) {
-                // Categories
-                if (!empty($actionRequest['category'])) {
-                    $searchCategories = $actionRequest['category'];
-                    if($categoryLogic == 'or'){
-                        $groupByParent = [];
-                        foreach ($searchCategories as $catUid) {
-                            if($catUid == 0) continue;
-                            $parentId = $this->getParentCategoryId((int)$catUid);
-                            $groupByParent[$parentId][] = $query->contains('categories',$catUid);
+        if ($actionRequest === null) {
+            $event->setConstraints($constraints);
+            return;
+        }
+
+        $actionRequest['category'] ??= '0';
+        $actionRequest['teaser'] ??= '';
+        $actionRequest['title'] ??= '';
+        $categoryLogic = $request->getQueryParams()['tx_news_pi1']['categoryFilter'] ?? 'and';
+
+        if ($actionRequest['category'] || $actionRequest['teaser'] || $actionRequest['title']) {
+            if (!empty($actionRequest['category']) && is_array($actionRequest['category'])) {
+                if ($categoryLogic === 'or') {
+                    $groupByParent = [];
+                    foreach ($actionRequest['category'] as $catUid) {
+                        $catUid = (int)$catUid;
+                        if ($catUid === 0) {
+                            continue;
                         }
-                        // For each parent group child A or child B, Then all groups are AND together
-                        foreach ($groupByParent as $groupConstrain) {
-                            $constraints[] = count($groupConstrain) > 1
-                                ? $query->logicalOr(...$groupConstrain)
-                                : $groupConstrain[0];
-                        }
-                    }else{
-                        $constCategory = [];
-                        foreach ($actionRequest['category'] as $category) {
-                            if ($category === '0') {
-                                $constCategory[] = $query->greaterThan('categories', 0);
-                            } else {
-                                $constCategory[] = $query->contains('categories', $category);
-                            }
-                        }
-                        if ($constCategory !== []) {
-                            $constraints[] = $query->logicalOr(...$constCategory);
+                        $parentId = $this->getParentCategoryId($catUid);
+                        $groupByParent[$parentId][] = $query->contains('categories', $catUid);
+                    }
+                    foreach ($groupByParent as $groupConstrain) {
+                        $constraints[] = count($groupConstrain) > 1
+                            ? $query->logicalOr(...$groupConstrain)
+                            : $groupConstrain[0];
+                    }
+                } else {
+                    $constCategory = [];
+                    foreach ($actionRequest['category'] as $category) {
+                        $category = (int)$category;
+                        if ($category === 0) {
+                            $constCategory[] = $query->greaterThan('categories', 0);
+                        } else {
+                            $constCategory[] = $query->contains('categories', $category);
                         }
                     }
-                }
-               
-                // Teaser
-                if ($actionRequest['teaser'] !== '') {
-                    $constraints[] = $query->like('teaser', '%' . $actionRequest['teaser'] . '%');
-                }
-                // Title
-                if ($actionRequest['title'] !== '') {
-                    $constraints[] = $query->like('title', '%' . $actionRequest['title'] . '%');
+                    if ($constCategory !== []) {
+                        $constraints[] = $query->logicalOr(...$constCategory);
+                    }
                 }
             }
+
+            if ($actionRequest['teaser'] !== '') {
+                $constraints[] = $query->like(
+                    'teaser',
+                    '%' . $this->escapeLikeWildcards((string)$actionRequest['teaser']) . '%'
+                );
+            }
+            if ($actionRequest['title'] !== '') {
+                $constraints[] = $query->like(
+                    'title',
+                    '%' . $this->escapeLikeWildcards((string)$actionRequest['title']) . '%'
+                );
+            }
         }
-        // Write modified constraint array back into the event
+
         $event->setConstraints($constraints);
     }
+
     protected function getParentCategoryId(int $uid): int
     {
         $connection = GeneralUtility::makeInstance(ConnectionPool::class)
@@ -76,5 +91,13 @@ final class ModifyDemandRepositoryListener
         )->fetchAssociative();
 
         return (int)($row['parent'] ?? 0);
+    }
+
+    protected function escapeLikeWildcards(string $value): string
+    {
+        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
+            ->getQueryBuilderForTable('tx_news_domain_model_news');
+
+        return $queryBuilder->escapeLikeWildcards($value);
     }
 }
